@@ -1,0 +1,23 @@
+# Railway injects PORT. Local runs stay on 8080 when the variable is unset.
+server:
+  port: "${PORT:8080}"
+  compression:
+    enabled: true
+
+spring:
+  application:
+    name: modular-fizzbuzz-spring
+  mvc:
+    problemdetails:
+      enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
