@@ -5,21 +5,36 @@ on:
   push:
     branches: [main]
 
+# Pull requests cancel when a newer commit arrives. Main does not, so a
+# production deploy is not killed halfway through.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/micha1805/modular-fizzbuzz-spring
+  RAILWAY_CLI_VERSION: v5.77.2
+  RAILWAY_CLI_SHA256: fbdab5a3e7158b8fd545693c180dcd6a8b212c65fcd994061a045617d7f68adf
 
 jobs:
-  verify:
-    name: ./mvnw verify
+  test:
+    name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write
+      checks: write
+      pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
           java-version: "21"
@@ -27,3 +42,181 @@ jobs:
 
       - name: Verify
         run: ./mvnw -B verify
+
+      - name: Summarize tests
+        if: always() && !cancelled()
+        run: |
+          python3 - <<'PY'
+          import glob
+          import os
+          import xml.etree.ElementTree as ET
+
+          tests = failures = errors = skipped = 0
+          for path in glob.glob("target/surefire-reports/TEST-*.xml"):
+              root = ET.parse(path).getroot()
+              tests += int(root.attrib.get("tests", 0))
+              failures += int(root.attrib.get("failures", 0))
+              errors += int(root.attrib.get("errors", 0))
+              skipped += int(root.attrib.get("skipped", 0))
+          summary = f"{tests} tests, {failures} failures, {errors} errors, {skipped} skipped"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
+              handle.write("### Test summary\n\n" + summary + "\n")
+          PY
+
+      - name: Publish test report
+        if: always() && !cancelled()
+        uses: dorny/test-reporter@v3.3.1
+        with:
+          name: Maven tests
+          path: target/surefire-reports/*.xml
+          reporter: java-junit
+          use-actions-summary: "true"
+          fail-on-empty: "true"
+
+      - name: Upload test results
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-results
+          path: target/surefire-reports/*.xml
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Package
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Package
+        run: ./mvnw -B -DskipTests package
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: modular-fizzbuzz-spring-${{ github.sha }}
+          path: target/modular-fizzbuzz-spring-*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  docker:
+    name: Docker
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      actions: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4.4.1
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=https://github.com/micha1805/modular-fizzbuzz-spring
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=modular-fizzbuzz-spring
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy:
+    name: Deploy
+    needs: docker
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    steps:
+      - name: Check Railway configuration
+        id: config
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_SERVICE_VAR: ${{ vars.RAILWAY_SERVICE }}
+          RAILWAY_SERVICE_SECRET: ${{ secrets.RAILWAY_SERVICE }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: |
+          service="${RAILWAY_SERVICE_VAR:-$RAILWAY_SERVICE_SECRET}"
+          missing=""
+          [ -z "$RAILWAY_TOKEN" ] && missing="${missing} RAILWAY_TOKEN"
+          [ -z "$service" ] && missing="${missing} RAILWAY_SERVICE"
+          [ -z "$PRODUCTION_URL" ] && missing="${missing} PRODUCTION_URL"
+          missing=$(echo "$missing" | xargs)
+          if [ -n "$missing" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Deploy skipped::Railway is not configured yet. Missing: ${missing}. The job stays green until those are set. See the README section One-time Railway setup."
+            {
+              echo "### Deploy skipped"
+              echo
+              echo "Missing: \`${missing}\`."
+              echo
+              echo "Add them and re-run this workflow. Steps are in the README under **One-time Railway setup**."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "service<<EOF"
+              echo "$service"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout deploy script
+        if: steps.config.outputs.configured == 'true'
+        uses: actions/checkout@v7.0.1
+
+      - name: Install Railway CLI
+        if: steps.config.outputs.configured == 'true'
+        run: |
+          curl -fsSL -o /tmp/railway.tar.gz \
+            "https://github.com/railwayapp/cli/releases/download/${RAILWAY_CLI_VERSION}/railway-${RAILWAY_CLI_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${RAILWAY_CLI_SHA256}  /tmp/railway.tar.gz" | sha256sum -c
+          tar -xzf /tmp/railway.tar.gz -C /tmp
+          sudo mv /tmp/railway /usr/local/bin/railway
+          railway --version
+
+      - name: Redeploy and smoke test
+        if: steps.config.outputs.configured == 'true'
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_SERVICE: ${{ steps.config.outputs.service }}
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: sh .github/scripts/railway-deploy.sh
