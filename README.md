@@ -98,7 +98,7 @@ src/main/resources
 HTMX 2.0.11 is brought in as a WebJar (BSD-2-Clause), so the page does not depend on a CDN.
 
 ```
-Dockerfile           JDK 21 build, slim JRE 21 runtime
+Dockerfile           slim JRE 21 runtime, built from the packaged jar
 .dockerignore
 .github/workflows/ci.yml
 .github/scripts/railway-deploy.sh
@@ -112,8 +112,8 @@ Pull requests run test, package, and a Docker build, and they do not push an ima
 flowchart TD
   pr[Pull request] --> test
   main[Push to main] --> test
-  test["Test: ./mvnw verify and a test report"] --> package["Package: upload the jar"]
-  package --> docker["Docker: multi-stage image build"]
+  test["Test: ./mvnw verify and a test report"] --> package["Package: one boot jar"]
+  package --> docker["Docker: JRE image from that jar"]
   docker --> push{Push to main?}
   push -->|Pull request| built[Image built, not pushed]
   push -->|Main| ghcr["GHCR: latest and the commit SHA"]
@@ -122,10 +122,14 @@ flowchart TD
   ready -->|Yes| live["redeploy --from-source, then poll health and the home page"]
 ```
 
-The image is built inside Docker with `./mvnw`, then split with Spring Boot's layered-jar mode so dependency layers stay cached when only classes change. The runtime image is Eclipse Temurin 21 JRE on Alpine, runs as uid 1001, and sizes the heap with `-XX:MaxRAMPercentage=70` and Serial GC so a small Hobby container is enough. It listens on `PORT`.
+### Why a single artifact
+
+The Package job builds the boot jar once and uploads it. The Docker job downloads that file and wraps it in a JRE image. Maven does not run again inside Docker, so the bytes that were tested and published are the bytes that ship. The jar's SHA-256 is printed on both jobs and stored on the image as the label `com.github.micha1805.artifact.sha256`.
+
+The image still splits that jar with Spring Boot's layered layout, so dependency layers stay cached when only classes change. It is Eclipse Temurin 21 JRE on Alpine, runs as uid 1001, and sizes the heap with `-XX:MaxRAMPercentage=70` and Serial GC. It listens on `PORT`.
 
 ```bash
-docker build -t modular-fizzbuzz-spring .
+./mvnw package && docker build -t modular-fizzbuzz-spring .
 docker run --rm -p 8080:8080 modular-fizzbuzz-spring
 ```
 

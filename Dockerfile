@@ -1,26 +1,26 @@
 # syntax=docker/dockerfile:1
 
-# JDK stage compiles with the Maven wrapper. The JRE stages only keep the
-# exploded Spring Boot layers, so dependency jars stay cached when classes change.
-FROM eclipse-temurin:21-jdk-alpine-3.22 AS build
-
-WORKDIR /src
-
-COPY .mvn .mvn
-COPY mvnw pom.xml ./
-RUN chmod +x mvnw
-RUN --mount=type=cache,target=/root/.m2 \
-    ./mvnw -B -DskipTests dependency:go-offline
-
-COPY src src
-RUN --mount=type=cache,target=/root/.m2 \
-    ./mvnw -B -DskipTests package
-
+# Runtime image only. The boot jar is built once, outside this file:
+#   ./mvnw -B package && docker build -t modular-fizzbuzz-spring .
+# CI downloads the jar the Package job uploaded and passes its SHA-256 as JAR_SHA256.
 FROM eclipse-temurin:21-jre-alpine-3.22 AS extract
 
 WORKDIR /builder
-COPY --from=build /src/target/modular-fizzbuzz-spring-*.jar application.jar
-RUN java -Djarmode=tools -jar application.jar extract --layers --launcher --destination extracted
+
+ARG JAR_SHA256=
+
+COPY target/modular-fizzbuzz-spring-*.jar application.jar
+
+RUN set -eu; \
+    actual="$(sha256sum application.jar | awk '{print $1}')"; \
+    echo "boot jar sha256 ${actual}"; \
+    if [ -n "${JAR_SHA256}" ] && [ "${actual}" != "${JAR_SHA256}" ]; then \
+      echo "boot jar checksum does not match JAR_SHA256"; \
+      echo "expected ${JAR_SHA256}"; \
+      echo "actual   ${actual}"; \
+      exit 1; \
+    fi; \
+    java -Djarmode=tools -jar application.jar extract --layers --launcher --destination extracted
 
 FROM eclipse-temurin:21-jre-alpine-3.22 AS runtime
 
@@ -34,6 +34,10 @@ COPY --from=extract --link --chown=1001:1001 /builder/extracted/dependencies/ ./
 COPY --from=extract --link --chown=1001:1001 /builder/extracted/spring-boot-loader/ ./
 COPY --from=extract --link --chown=1001:1001 /builder/extracted/snapshot-dependencies/ ./
 COPY --from=extract --link --chown=1001:1001 /builder/extracted/application/ ./
+
+# Record the packaged jar's checksum. Unset for a plain local build.
+ARG JAR_SHA256=unspecified
+LABEL com.github.micha1805.artifact.sha256="${JAR_SHA256}"
 
 USER 1001:1001
 
