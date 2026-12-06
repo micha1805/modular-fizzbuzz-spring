@@ -1,0 +1,7 @@
+# The image is assembled from the boot jar in target/. Keep that jar, and
+# leave Maven output, tests, and docs out of the build context.
+*
+!Dockerfile
+!target
+target/*
+!target/modular-fizzbuzz-spring-*.jar

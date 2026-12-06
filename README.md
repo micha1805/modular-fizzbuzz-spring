@@ -1,5 +1,7 @@
 # Modular FizzBuzz
 
+[![CI](https://github.com/micha1805/modular-fizzbuzz-spring/actions/workflows/ci.yml/badge.svg)](https://github.com/micha1805/modular-fizzbuzz-spring/actions/workflows/ci.yml)
+
 A small Spring Boot web app that plays FizzBuzz with two divisors you choose. Multiples of the first print word A, multiples of the second print word B, and multiples of **both** print the two words joined. The page is server-rendered with Thymeleaf and updated in place with HTMX. The same rules are available as JSON.
 
 The rules themselves are plain Java in `be.plainchamp.fizzbuzz.domain`. Nothing in that package imports Spring, Jakarta, or the web layer (an ArchUnit test keeps it that way), so a later port — for example Quarkus — can reuse them as-is.
@@ -66,7 +68,7 @@ The body includes every integer in the range. This is the same response with the
 
 Invalid query parameters return `400` with an `application/problem+json` body (`ProblemDetail`), including an `errors` array of `{ field, message }`.
 
-Health, for a later deploy check:
+Health, which production also polls after each deploy:
 
 ```bash
 curl -s http://localhost:8080/actuator/health
@@ -78,7 +80,7 @@ curl -s http://localhost:8080/actuator/health
 ./mvnw verify
 ```
 
-That runs the domain unit tests (including lcm overflow, `a == b`, and one divisor dividing the other), MockMvc tests for the page and the JSON API, and a `@SpringBootTest` smoke test that also hits `/actuator/health`. GitHub Actions runs the same command on pull requests and on pushes to `main`.
+That runs the domain unit tests (including lcm overflow, `a == b`, and one divisor dividing the other), MockMvc tests for the page and the JSON API, and a `@SpringBootTest` smoke test that also hits `/actuator/health`. The pipeline below runs the same command.
 
 ## Project structure
 
@@ -95,6 +97,60 @@ src/main/resources
 
 HTMX 2.0.11 is brought in as a WebJar (BSD-2-Clause), so the page does not depend on a CDN.
 
+```
+Dockerfile           slim JRE 21 runtime, built from the packaged jar
+.dockerignore
+.github/workflows/ci.yml
+.github/scripts/railway-deploy.sh
+```
+
+## CI/CD
+
+Pull requests run test, package, and a Docker build, and they do not push an image. A push to `main` does those stages and then pushes `ghcr.io/micha1805/modular-fizzbuzz-spring` tagged `latest` and the commit SHA. The deploy job runs only on `main`, in the GitHub Environment `production`.
+
+```mermaid
+flowchart TD
+  pr[Pull request] --> test
+  main[Push to main] --> test
+  test["Test: ./mvnw verify and a test report"] --> package["Package: one boot jar"]
+  package --> docker["Docker: JRE image from that jar"]
+  docker --> push{Push to main?}
+  push -->|Pull request| built[Image built, not pushed]
+  push -->|Main| ghcr["GHCR: latest and the commit SHA"]
+  ghcr --> ready{Railway settings present?}
+  ready -->|No| skip["Deploy stays green and posts a notice"]
+  ready -->|Yes| live["redeploy --from-source, then poll health and the home page"]
+```
+
+### Why a single artifact
+
+The Package job builds the boot jar once and uploads it. The Docker job downloads that file and wraps it in a JRE image. Maven does not run again inside Docker, so the bytes that were tested and published are the bytes that ship. The jar's SHA-256 is printed on both jobs and stored on the image as the label `com.github.micha1805.artifact.sha256`.
+
+The image still splits that jar with Spring Boot's layered layout, so dependency layers stay cached when only classes change. It is Eclipse Temurin 21 JRE on Alpine, runs as uid 1001, and sizes the heap with `-XX:MaxRAMPercentage=70` and Serial GC. It listens on `PORT`.
+
+```bash
+./mvnw package && docker build -t modular-fizzbuzz-spring .
+docker run --rm -p 8080:8080 modular-fizzbuzz-spring
+```
+
+Deploy does not upload source. The Railway service's source is the GHCR image. The workflow runs `railway redeploy --from-source`, which pulls that image and rolls it out, then polls `PRODUCTION_URL/actuator/health` until the body says `UP` and `PRODUCTION_URL/` returns 200. If either check never succeeds, the job fails.
+
+Until the Railway settings exist, the deploy job prints a notice naming what is missing and succeeds. Pull requests skip the deploy job entirely.
+
+### One-time Railway setup
+
+Do this once, after this pipeline has pushed an image to GHCR (the first push to `main` after the workflow is on `main`).
+
+1. Open the package `ghcr.io/micha1805/modular-fizzbuzz-spring` and set it to **Public**. Hobby Railway can pull public images. Private GHCR needs Railway Pro.
+2. In Railway, create a project and a service whose source is the Docker image `ghcr.io/micha1805/modular-fizzbuzz-spring:latest`.
+3. Generate a public domain for that service. Optional: set the health check path to `/actuator/health`, and enable app sleeping if you want the Hobby credit to last longer.
+4. In the project settings, create a project token for the production environment.
+5. In this GitHub repo, under Settings → Secrets and variables → Actions, add:
+   - Secret `RAILWAY_TOKEN` — the project token
+   - Variable `RAILWAY_SERVICE` — the Railway service name or id (`RAILWAY_SERVICE` as a secret is also accepted)
+   - Variable `PRODUCTION_URL` — the public origin, such as `https://your-app.up.railway.app`, with no path
+6. Re-run the latest main workflow. The `production` environment shows `PRODUCTION_URL`, and the deploy job rolls out the image and smoke-tests it.
+
 ## Built with coding agents
 
-This repository was built with coding agents as a public showcase, then left for a human to review. Packaging a container image and deploying it are intentionally not part of this revision.
+This repository was built with coding agents as a public showcase, then left for a human to review.
