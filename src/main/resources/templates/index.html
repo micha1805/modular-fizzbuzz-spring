@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Modular FizzBuzz. Multiples of both divisors follow their least common multiple.">
+  <title th:text="${page.ready()} ? |Modular FizzBuzz · lcm ${page.result.lcm()}| : 'Modular FizzBuzz'">Modular FizzBuzz</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <a class="skip" href="#playground">Skip to the playground</a>
+  <header class="site-header">
+    <p class="kicker">Spring Boot · Thymeleaf · HTMX</p>
+    <h1>Modular FizzBuzz</h1>
+    <p class="rule">
+      A multiple of <strong>a</strong> prints word A, a multiple of <strong>b</strong> prints word B,
+      and a multiple of both prints the two words joined.
+      Both means a multiple of <strong>lcm(a, b)</strong>.
+      For example, lcm(4, 6) is 12, not 24.
+    </p>
+  </header>
+
+  <main id="playground">
+    <div class="layout">
+      <section class="panel inputs"
+               hx-boost="true"
+               hx-target="#playground"
+               hx-select="#playground"
+               hx-swap="outerHTML show:none"
+               hx-push-url="true">
+        <h2>Inputs</h2>
+        <div class="presets">
+          <a class="preset"
+             th:classappend="${page.shows(4, 6, 1, 24)} ? 'is-active' : ''"
+             th:href="@{/(a=4,b=6,wordA=Fizz,wordB=Buzz,from=1,to=24)}">4 and 6, lcm is 12</a>
+          <a class="preset"
+             th:classappend="${page.shows(5, 7, 1, 35)} ? 'is-active' : ''"
+             th:href="@{/(a=5,b=7,wordA=Fizz,wordB=Buzz,from=1,to=35)}">5 and 7, lcm is 35</a>
+          <a class="preset"
+             th:classappend="${page.shows(3, 5, 1, 100)} ? 'is-active' : ''"
+             th:href="@{/(a=3,b=5,wordA=Fizz,wordB=Buzz,from=1,to=100)}">Classic 3 and 5</a>
+        </div>
+
+        <form method="get" action="/" novalidate>
+          <div class="alert" role="alert" th:if="${!page.errors.isEmpty()}">
+            <p class="alert-title">Those inputs cannot be used.</p>
+            <ul>
+              <li th:each="error : ${page.errors}" th:text="${error}">Divisor a is required.</li>
+            </ul>
+          </div>
+
+          <fieldset>
+            <legend>Divisors and words</legend>
+            <div class="fields">
+              <label class="field" th:classappend="${page.invalid('a')} ? 'is-invalid' : ''">
+                <span class="label">Divisor a</span>
+                <input name="a" th:value="${page.form.a}" inputmode="numeric" autocomplete="off" spellcheck="false"
+                       th:aria-invalid="${page.invalid('a')}">
+              </label>
+              <label class="field" th:classappend="${page.invalid('wordA')} ? 'is-invalid' : ''">
+                <span class="label">Word A</span>
+                <input name="wordA" th:value="${page.form.wordA}" placeholder="Fizz" autocomplete="off" spellcheck="false"
+                       th:aria-invalid="${page.invalid('wordA')}">
+              </label>
+              <label class="field" th:classappend="${page.invalid('b')} ? 'is-invalid' : ''">
+                <span class="label">Divisor b</span>
+                <input name="b" th:value="${page.form.b}" inputmode="numeric" autocomplete="off" spellcheck="false"
+                       th:aria-invalid="${page.invalid('b')}">
+              </label>
+              <label class="field" th:classappend="${page.invalid('wordB')} ? 'is-invalid' : ''">
+                <span class="label">Word B</span>
+                <input name="wordB" th:value="${page.form.wordB}" placeholder="Buzz" autocomplete="off" spellcheck="false"
+                       th:aria-invalid="${page.invalid('wordB')}">
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend>Range</legend>
+            <div class="fields">
+              <label class="field" th:classappend="${page.invalid('from')} ? 'is-invalid' : ''">
+                <span class="label">From</span>
+                <input name="from" th:value="${page.form.from}" inputmode="numeric" autocomplete="off" spellcheck="false"
+                       th:aria-invalid="${page.invalid('from')}">
+              </label>
+              <label class="field" th:classappend="${page.invalid('to')} ? 'is-invalid' : ''">
+                <span class="label">To</span>
+                <input name="to" th:value="${page.form.to}" inputmode="numeric" autocomplete="off" spellcheck="false"
+                       th:aria-invalid="${page.invalid('to')}">
+              </label>
+            </div>
+          </fieldset>
+
+          <p class="hint" id="hints">Divisors are positive integers. Words default to Fizz and Buzz, up to 32 characters. An empty range becomes 1..100, and a range cannot exceed 10&nbsp;000 numbers.</p>
+          <div class="actions">
+            <button type="submit">Show sequence</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel results" aria-live="polite">
+        <h2>Sequence</h2>
+        <div th:if="${page.ready()}">
+          <p class="lcm">
+            <span class="lcm-kicker">Least common multiple</span>
+            <span class="lcm-formula">
+              lcm(<span th:text="${page.result.spec().a()}">3</span>, <span th:text="${page.result.spec().b()}">5</span>)
+              = <strong class="lcm-value" th:text="${page.result.lcm()}">15</strong>
+            </span>
+          </p>
+          <p class="explain" th:text="${page.explanation}">gcd(3, 5) = 1, so the divisors share no factors.</p>
+          <p class="range-note"
+             th:text="|${page.result.spec().from()} to ${page.result.spec().to()} · ${page.result.counts().total()} values|">1 to 100 · 100 values</p>
+
+          <dl class="stats">
+            <div class="stat" data-category="WORD_A">
+              <dt class="stat-label" th:text="${page.result.spec().wordA()}">Fizz</dt>
+              <dd class="stat-value" th:text="${page.result.counts().wordA()}">27</dd>
+            </div>
+            <div class="stat" data-category="WORD_B">
+              <dt class="stat-label" th:text="${page.result.spec().wordB()}">Buzz</dt>
+              <dd class="stat-value" th:text="${page.result.counts().wordB()}">14</dd>
+            </div>
+            <div class="stat" data-category="BOTH">
+              <dt class="stat-label">
+                <span th:text="${page.result.spec().wordA()}">Fizz</span><span th:text="${page.result.spec().wordB()}">Buzz</span>
+              </dt>
+              <dd class="stat-value" th:text="${page.result.counts().both()}">6</dd>
+            </div>
+            <div class="stat" data-category="NUMBER">
+              <dt class="stat-label">Number</dt>
+              <dd class="stat-value" th:text="${page.result.counts().number()}">53</dd>
+            </div>
+          </dl>
+
+          <ol id="sequence" class="sequence" aria-label="Sequence">
+            <li class="token" th:each="item : ${page.result.items()}" th:data-category="${item.category().name()}">
+              <span class="index" th:if="${item.category().name() != 'NUMBER'}" th:text="${item.n()}">15</span>
+              <span class="value" th:text="${item.text()}">FizzBuzz</span>
+            </li>
+          </ol>
+
+          <p class="tools">
+            <a class="json-link" hx-boost="false" target="_blank" rel="noopener"
+               th:href="@{/api/fizzbuzz(a=${page.result.spec().a()},b=${page.result.spec().b()},wordA=${page.result.spec().wordA()},wordB=${page.result.spec().wordB()},from=${page.result.spec().from()},to=${page.result.spec().to()})}">Open JSON for this sequence</a>
+          </p>
+        </div>
+        <p class="empty" th:if="${!page.ready()}">Nothing to show yet. Adjust the inputs and try again.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>Plain Java rules, Spring Web on the outside. <a href="/actuator/health">Health</a></p>
+  </footer>
+  <script src="/webjars/htmx.org/2.0.11/dist/htmx.min.js"></script>
+</body>
+</html>
